@@ -28,6 +28,7 @@ select,input{font:inherit;border:1px solid var(--line);border-radius:10px;paddin
 .cam video{width:100%;height:100%;object-fit:cover;display:block}
 .cam .msg{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;border-radius:10px;padding:8px 10px;font-size:14px}
 .cam .flash{position:absolute;inset:0;pointer-events:none;transition:background .3s}
+.cam .ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .log{max-height:40vh;overflow:auto}
 .log div{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
 .ok{color:var(--green-dark)}.warn{color:#a8692a}.bad{color:var(--red)}
@@ -52,7 +53,7 @@ select,input{font:inherit;border:1px solid var(--line);border-radius:10px;paddin
       <select id="wsSel" style="margin-top:6px"></select>
       <div class="muted" id="wsInfo" style="margin-top:6px"></div>
     </div>
-    <div class="cam"><video id="video" playsinline muted autoplay></video><div class="flash" id="flash"></div><div class="msg" id="msg">กดปุ่มด้านล่างเพื่อเปิดกล้อง</div></div>
+    <div class="cam"><video id="video" playsinline muted autoplay></video><canvas id="ov" class="ov"></canvas><div class="flash" id="flash"></div><div class="msg" id="msg">กดปุ่มด้านล่างเพื่อเปิดกล้อง</div></div>
     <div class="row" style="margin-top:10px">
       <button class="btn pri big" id="startBtn">ขออนุญาตและเปิดกล้อง</button>
     </div>
@@ -91,18 +92,40 @@ function drawScaled(src, w, h, maxSide) {
 function canvasJpeg(c, maxSide, q) { const cc = Math.max(c.width, c.height) > maxSide ? drawScaled(c, c.width, c.height, maxSide) : c; return cc.toDataURL('image/jpeg', q).split(',')[1]; }
 function grayData(c) { return c.getContext('2d').getImageData(0, 0, c.width, c.height); }
 function findQr(canvas) {
-  for (const side of [1600, 1000, 2400]) {
+  const tries = [1600, 1000, 2400];
+  for (const side of tries) {
     const s = Math.min(1, side / Math.max(canvas.width, canvas.height));
     const c = s < 1 ? drawScaled(canvas, canvas.width, canvas.height, side) : canvas;
     const d = grayData(c);
     const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
     if (r && r.data) {
-      const k = canvas.width / c.width, sc = p => ({ x: p.x * k, y: p.y * k }), L = r.location;
+      const k = 1 / (c.width / canvas.width);
+      const sc = p => ({ x: p.x * k, y: p.y * k });
+      const L = r.location;
+      return { data: r.data, version: r.version, tl: sc(L.topLeftCorner), tr: sc(L.topRightCorner), bl: sc(L.bottomLeftCorner), br: sc(L.bottomRightCorner) };
+    }
+  }
+  // ภาพทั้งแผ่นมีเส้น/ลวดลายมาก jsQR อาจหา QR ไม่เจอ → ลองทีละส่วนของภาพ (QR เล็กเมื่อเทียบกับทั้งแผ่น)
+  const W = canvas.width, H = canvas.height;
+  const grid = f => { const o = []; f.forEach(y => f.forEach(x => o.push([x, y]))); return o; };
+  const plan = [[0.55, grid([0, 0.5, 1])], [0.35, grid([0, 0.5, 1])], [0.22, grid([0, 0.25, 0.5, 0.75, 1])]];
+  for (const [k, pos] of plan) for (const [fx, fy] of pos) {
+    const tw = Math.round(W * k), th = Math.round(H * k);
+    const x0 = Math.round((W - tw) * fx), y0 = Math.round((H - th) * fy);
+    const s = Math.min(1, 1400 / Math.max(tw, th));
+    const c = document.createElement('canvas'); c.width = Math.round(tw * s); c.height = Math.round(th * s);
+    c.getContext('2d').drawImage(canvas, x0, y0, tw, th, 0, 0, c.width, c.height);
+    const d = grayData(c);
+    const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+    if (r && r.data) {
+      const sc = p => ({ x: x0 + p.x / s, y: y0 + p.y / s });
+      const L = r.location;
       return { data: r.data, version: r.version, tl: sc(L.topLeftCorner), tr: sc(L.topRightCorner), bl: sc(L.bottomLeftCorner), br: sc(L.bottomRightCorner) };
     }
   }
   return null;
 }
+
 function solve(A, b) {
   const nn = b.length, M = A.map((r, i) => r.concat([b[i]]));
   for (let c = 0; c < nn; c++) {
@@ -118,8 +141,8 @@ function homography(q) {
   const h = solve(A, B);
   return (x, y) => { const w = h[6] * x + h[7] * y + 1; return { x: (h[0] * x + h[1] * y + h[2]) / w, y: (h[3] * x + h[4] * y + h[5]) / w }; };
 }
-function readOmr(canvas, q) {
-  const H = homography(q), d = grayData(canvas), W = canvas.width, Hh = canvas.height, px = d.data;
+function readOmr(canvas, q, pageMap) {
+  const H = pageMap ? (u, v) => pageMap(PAPER.qx + u * PAPER.qs, PAPER.qy + v * PAPER.qs) : homography(q), d = grayData(canvas), W = canvas.width, Hh = canvas.height, px = d.data;
   const side = Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y), rad = Math.max(2, (PAPER.br * 0.55) / PAPER.qs * side);
   const lum = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= Hh) return 255; const i = (y * W + x) * 4; return 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; };
   const sample = (cx, cy) => { let s = 0, k = 0, st = Math.max(1, rad / 4); for (let dy = -rad; dy <= rad; dy += st) for (let dx = -rad; dx <= rad; dx += st) { if (dx * dx + dy * dy > rad * rad) continue; s += lum(cx + dx, cy + dy); k++; } return 255 - s / k; };
@@ -135,6 +158,110 @@ function readOmr(canvas, q) {
   return { digits: issues.length ? '' : digits, issues };
 }
 
+/* ===== 8 จุดอ้างอิงขอบกระดาษ (มุม 4 + กลางขอบ 4) ===== */
+const MARK = { inset: 3.5, size: 3.5 };
+function markPoints(orient) { const W = orient === 'landscape' ? 297 : 210, H = orient === 'landscape' ? 210 : 297, a = MARK.inset + MARK.size / 2; return [[a, a], [W / 2, a], [W - a, a], [W - a, H / 2], [W - a, H - a], [W / 2, H - a], [a, H - a], [a, H / 2]]; }
+/* ===== หา 8 จุดอ้างอิงขอบกระดาษในภาพ แล้วดัดภาพให้ตรง ===== */
+function homographyLS(src, dst) {
+  const ks = 1 / 300, kd = 1 / 1000, AtA = [], Atb = [];
+  for (let i = 0; i < 8; i++) { AtA.push([0, 0, 0, 0, 0, 0, 0, 0]); Atb.push(0); }
+  const add = (r, v) => { for (let i = 0; i < 8; i++) { Atb[i] += r[i] * v; for (let j = 0; j < 8; j++) AtA[i][j] += r[i] * r[j]; } };
+  for (let i = 0; i < src.length; i++) {
+    const x = src[i][0] * ks, y = src[i][1] * ks, u = dst[i][0] * kd, v = dst[i][1] * kd;
+    add([x, y, 1, 0, 0, 0, -u * x, -u * y], u); add([0, 0, 0, x, y, 1, -v * x, -v * y], v);
+  }
+  const h = solve(AtA, Atb);
+  return (X, Y) => { const x = X * ks, y = Y * ks, w = h[6] * x + h[7] * y + 1; return { x: (h[0] * x + h[1] * y + h[2]) / w / kd, y: (h[3] * x + h[4] * y + h[5]) / w / kd }; };
+}
+/** หาสี่เหลี่ยมทึบที่ล้อมด้วยพื้นขาว ใกล้ตำแหน่งที่คาด */
+function markSquare(px, W, H, c, radius, markPx, inward) {
+  const side = Math.max(3, Math.round(markPx * 0.7));
+  const r1 = Math.round(markPx * 0.6), r2 = Math.round(markPx * 0.85);
+  const x0 = Math.max(0, Math.round(c.x - radius)), y0 = Math.max(0, Math.round(c.y - radius));
+  const x1 = Math.min(W - 1, Math.round(c.x + radius)), y1 = Math.min(H - 1, Math.round(c.y + radius));
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w <= side + 2 || h <= side + 2) return null;
+  const L = new Float32Array(w * h); let sum = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = ((y + y0) * W + (x + x0)) * 4, l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; L[y * w + x] = l; sum += l; }
+  // ระดับสีกระดาษ = เปอร์เซ็นไทล์ที่ 90 · จุดอ้างอิงต้องดำกว่าครึ่งหนึ่งของสีกระดาษ (พื้นโต๊ะสีเทาไม่นับ)
+  const smp = []; for (let i = 0; i < L.length; i += Math.max(1, Math.floor(L.length / 3000))) smp.push(L[i]);
+  smp.sort((a, b) => a - b);
+  const white = smp[Math.floor(smp.length * 0.9)] || 200;
+  const thr = Math.max(30, Math.min(120, white * 0.45));
+  const I = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += L[y * w + x] < thr ? 1 : 0; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row; } }
+  const box = (ax, ay, bx, by) => { ax = Math.max(0, ax); ay = Math.max(0, ay); bx = Math.min(w, bx); by = Math.min(h, by); if (bx <= ax || by <= ay) return [0, 0]; return [I[by * (w + 1) + bx] - I[ay * (w + 1) + bx] - I[by * (w + 1) + ax] + I[ay * (w + 1) + ax], (bx - ax) * (by - ay)]; };
+  let best = null, bestScore = 0;
+  for (let y = 0; y + side <= h; y++) for (let x = 0; x + side <= w; x++) {
+    const [inn] = box(x, y, x + side, y + side);
+    if (inn < side * side * 0.82) continue;
+    const mx = x + side / 2, my = y + side / 2;
+    // รอบจุดต้องเป็นพื้นขาว ยกเว้นด้านที่หันออกนอกกระดาษ (อาจเป็นขอบกระดาษ/พื้นโต๊ะ)
+    const rm = (r1 + r2) / 2, hb = Math.max(1, Math.round((r2 - r1) / 2));
+    let ring = 0;
+    for (let k = 0; k < 8; k++) {
+      const ax = Math.cos(k * Math.PI / 4), ay = Math.sin(k * Math.PI / 4);
+      if (inward && ax * inward.x + ay * inward.y < -0.3) continue;
+      const bx = Math.round(mx + ax * rm), by = Math.round(my + ay * rm);
+      const [o, a] = box(bx - hb, by - hb, bx + hb, by + hb);
+      ring = Math.max(ring, o / Math.max(1, a));
+    }
+    if (ring > 0.25) continue;
+    const dx = x + side / 2 - (c.x - x0), dy = y + side / 2 - (c.y - y0);
+    const score = inn / (side * side) - ring - Math.hypot(dx, dy) / radius * 0.3;
+    if (score > bestScore) { bestScore = score; best = { x: x0 + x + side / 2, y: y0 + y + side / 2 }; }
+  }
+  return best;
+}
+/** q = มุม QR ในภาพ · คืน pts (8 จุด หรือ null) และ map (มม.บนกระดาษ → พิกเซลในภาพ) */
+function detectMarks(canvas, q, orient, imgData) {
+  const d = imgData || grayData(canvas), px = d.data, W = canvas.width, Hh = canvas.height;
+  const ppm = Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y) / PAPER.qs;
+  const src = [[PAPER.qx, PAPER.qy], [PAPER.qx + PAPER.qs, PAPER.qy], [PAPER.qx, PAPER.qy + PAPER.qs], [PAPER.qx + PAPER.qs, PAPER.qy + PAPER.qs]];
+  const dst = [[q.tl.x, q.tl.y], [q.tr.x, q.tr.y], [q.bl.x, q.bl.y], [q.br.x, q.br.y]];
+  const marks = markPoints(orient), found = [null, null, null, null, null, null, null, null];
+  const cx = PAPER.qx + PAPER.qs / 2, cy = PAPER.qy + PAPER.qs / 2;
+  const order = marks.map((m, i) => [i, Math.hypot(m[0] - cx, m[1] - cy)]).sort((a, b) => a[1] - b[1]);
+  for (const [i, dist] of order.concat(order)) {
+    if (found[i]) continue;
+    const S = src.slice(), D2 = dst.slice();
+    found.forEach((f, k) => { if (f) { S.push(marks[k]); D2.push([f.x, f.y]); } });
+    const map = homographyLS(S, D2);
+    const pred = map(marks[i][0], marks[i][1]), p2 = map(marks[i][0] + 1, marks[i][1]), p3 = map(marks[i][0], marks[i][1] + 1);
+    const lp = Math.max(0.5, Math.min(ppm * 3, (Math.hypot(p2.x - pred.x, p2.y - pred.y) + Math.hypot(p3.x - pred.x, p3.y - pred.y)) / 2 || ppm));
+    const near = found.filter(Boolean).length >= 2;
+    const rad = Math.max(4, Math.min(near ? 25 : 40, dist * (near ? 0.08 : 0.12))) * lp;
+    const ctr = map(orient === 'landscape' ? 148.5 : 105, orient === 'landscape' ? 105 : 148.5), il = Math.hypot(ctr.x - pred.x, ctr.y - pred.y) || 1;
+    const f = markSquare(px, W, Hh, pred, rad + MARK.size * lp, MARK.size * lp, { x: (ctr.x - pred.x) / il, y: (ctr.y - pred.y) / il });
+    if (f) found[i] = f;
+  }
+  // ตัดจุดที่ไม่เข้าพวก (จับผิดตำแหน่ง) ออก โดยดูความคลาดเคลื่อนจากการดัดภาพรวม
+  for (let iter = 0; iter < 4; iter++) {
+    let S = [], D2 = [];
+    const idx = [];
+    found.forEach((f, k) => { if (f) { S.push(marks[k]); D2.push([f.x, f.y]); idx.push(k); } });
+    if (idx.length < 4) break;
+    if (idx.length < 6) { S = src.concat(S); D2 = dst.concat(D2); }
+    const map = homographyLS(S, D2);
+    let worst = -1, wErr = 0;
+    idx.forEach(k => { const pr = map(marks[k][0], marks[k][1]), pq = map(marks[k][0] + 1, marks[k][1]), l = Math.hypot(pq.x - pr.x, pq.y - pr.y) || ppm, e = Math.hypot(pr.x - found[k].x, pr.y - found[k].y) / l; if (e > wErr) { wErr = e; worst = k; } });
+    if (wErr <= 2) break;
+    found[worst] = null;
+  }
+  const nFound = found.filter(Boolean).length;
+  let map = null;
+  if (nFound >= 4) {
+    const S = [], D2 = [];
+    found.forEach((f, k) => { if (f) { S.push(marks[k]); D2.push([f.x, f.y]); } });
+    map = homographyLS(S, D2);
+    // ตรวจกับมุม QR: ถ้าคลาดเกิน 2 มม. ไม่ใช้ผลจาก 8 จุด
+    const qe = src.reduce((m, s2, i) => { const pr = map(s2[0], s2[1]); return Math.max(m, Math.hypot(pr.x - dst[i][0], pr.y - dst[i][1]) / ppm); }, 0);
+    if (qe > 2) map = null;
+  }
+  return { pts: found, n: nFound, map };
+}
+
+
 /* ============================== QR / ช่องฝนรูปแบบเว็บเดิม ============================== */
 // ใบงานเก่า: SW3|A|<uuid>|<ขนาด QR mm>|<dx mm>|<dy mm>|<กว้างกรอบฝน mm>[|P|หน้า]  · บัตรเก่า: SW1|S|<รหัส>
 const LEGACY_OMR = { markers: [[3, 3], [65, 3], [65, 31], [3, 31]], xs: Array.from({ length: 10 }, (_, t) => 20 + t * 4.5), ys: [10, 16, 22, 28], r: 1.45, mk: 2.4 };
@@ -144,7 +271,7 @@ function parseQr(text) {
   if (p[0] === 'SW1' && p[1] === 'S') return { kind: 'card', id: p[2] };
   if ((p[0] === 'SW1' || p[0] === 'SW2') && p[1] === 'A') return { kind: 'legacy', ref: p[2], page: page || 1 };
   if (p[0] === 'SW3' && p[1] === 'A') return { kind: 'legacy3', ref: p[2], size: n(p[3]), dx: n(p[4]), dy: n(p[5]), w: n(p[6]) || 68, page: page || 1 };
-  if (p[0] === 'SW1' && p.length >= 3) return { kind: 'sheet', year: p[1], code: p[2], page: n(p[3]) || 1 };
+  if (p[0] === 'SW1' && p.length >= 3) return { kind: 'sheet', year: p[1], code: p[2], page: n(p[3]) || 1, orient: p[4] === 'L' ? 'landscape' : p[4] === 'P' ? 'portrait' : '' };
   return { kind: 'unknown' };
 }
 function homographyPts(src, dst) {
@@ -228,7 +355,13 @@ async function ingest(canvas, q) {
       if (!w) r.issue = 'ไม่พบใบงานนี้ในปีการศึกษา ' + D.data.year;
       else {
         r.code = w.code;
-        const o = info.kind === 'sheet' ? readOmr(canvas, q) : info.kind === 'legacy3' ? readOmrLegacy(canvas, q, info) : { digits: '', issues: ['ใบงานรูปแบบเดิมไม่มีช่องฝนรหัส · ระบุนักเรียนก่อนยืนยัน'] };
+        let o;
+        if (info.kind === 'sheet') {
+          const mk = info.orient ? detectMarks(canvas, q, info.orient) : null;
+          if (mk) r.marks = mk.n;
+          o = mk && mk.map ? readOmr(canvas, q, mk.map) : null;
+          if (!o || o.issues.length) { const o2 = readOmr(canvas, q); if (!o || !o2.issues.length) o = o2; }
+        } else o = info.kind === 'legacy3' ? readOmrLegacy(canvas, q, info) : { digits: '', issues: ['ใบงานรูปแบบเดิมไม่มีช่องฝนรหัส · ระบุนักเรียนก่อนยืนยัน'] };
         if (o.issues.length) r.issue = o.issues.join(' · ');
         else {
           const s = findStudent(o.digits);
@@ -238,11 +371,12 @@ async function ingest(canvas, q) {
       }
     }
   }
+  const marksN = r.marks; delete r.marks;
   const res = await api('uploadImage', Object.assign(r, { year: D.data.year, data: canvasJpeg(canvas, 2000, 0.82), thumb: canvasJpeg(canvas, 220, 0.55) }));
   const img = res.image, s = findStudent(img.studentId), w = wsByCode(img.code);
   const ok = img.state === 'confirmed';
   ok ? D.ok++ : D.wait++;
-  log((ok ? '✓ เช็คส่งแล้ว ' : '⚠ เก็บรอตรวจ ') + (w ? w.code + ' ' : '') + (s ? s.number + '. ' + s.name : '') + (ok ? '' : ' · ' + (img.issue || r.issue)), ok ? 'ok' : 'warn');
+  log((ok ? '✓ เช็คส่งแล้ว ' : '⚠ เก็บรอตรวจ ') + (w ? w.code + ' ' : '') + (s ? s.number + '. ' + s.name : '') + (marksN !== undefined ? ' · ขอบกระดาษ ' + marksN + '/8' : '') + (ok ? '' : ' · ' + (img.issue || r.issue)), ok ? 'ok' : 'warn');
   beep(ok); flash(ok);
   return ok;
 }
@@ -289,6 +423,7 @@ async function startCam() {
   loop();
 }
 function stopCam() {
+  try { const ov = $('#ov'); ov.getContext('2d').clearRect(0, 0, ov.width, ov.height); } catch (e) {}
   alive = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
   $('#camBtns').classList.add('hidden'); $('#startBtn').parentElement.classList.remove('hidden');
   msg('ปิดกล้องแล้ว');
@@ -299,6 +434,7 @@ async function loop() {
     const c = drawScaled(video, video.videoWidth, video.videoHeight, 900);
     const d = grayData(c);
     const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'dontInvert' });
+    drawOverlay(r, c, d);
     if (r && r.data) {
       const now = Date.now();
       if (r.data !== lastKey || now - lastAt > (D.mode === 'sheet' ? 6000 : 5000)) {
@@ -309,6 +445,31 @@ async function loop() {
     }
   }
   setTimeout(loop, 250);
+}
+/** แรเงาขอบกระดาษตาม 8 จุดที่กล้องจับได้ (เฉพาะใบงานแบบใหม่) */
+function drawOverlay(r, c, d) {
+  const ov = $('#ov'), g = ov.getContext('2d');
+  const ew = ov.clientWidth, eh = ov.clientHeight;
+  if (ov.width !== ew || ov.height !== eh) { ov.width = ew; ov.height = eh; }
+  g.clearRect(0, 0, ew, eh);
+  if (!r || !r.data || D.mode !== 'sheet') return;
+  const info = parseQr(r.data);
+  if (info.kind !== 'sheet' || !info.orient) return;
+  const L = r.location, q = { tl: L.topLeftCorner, tr: L.topRightCorner, bl: L.bottomLeftCorner, br: L.bottomRightCorner };
+  let mk; try { mk = detectMarks(c, q, info.orient, d); } catch (e) { return; }
+  // พิกัดภาพย่อ → พิกัดบนจอ (วิดีโอแสดงแบบ cover)
+  const vw = video.videoWidth, vh = video.videoHeight, k = vw / c.width, s = Math.max(ew / vw, eh / vh), ox = (ew - vw * s) / 2, oy = (eh - vh * s) / 2;
+  const T = p => ({ x: p.x * k * s + ox, y: p.y * k * s + oy });
+  const pts = mk.pts.map(p => p && T(p));
+  const ring = pts.filter(Boolean);
+  if (ring.length >= 3) {
+    g.beginPath(); ring.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); g.closePath();
+    g.fillStyle = mk.n === 8 ? 'rgba(35,138,117,.22)' : 'rgba(211,149,78,.22)'; g.fill();
+    g.lineWidth = 3; g.strokeStyle = mk.n === 8 ? 'rgba(35,138,117,.95)' : 'rgba(211,149,78,.95)'; g.stroke();
+  }
+  pts.forEach(p => { if (!p) return; g.fillStyle = 'rgba(255,255,255,.9)'; g.fillRect(p.x - 7, p.y - 7, 14, 14); g.fillStyle = mk.n === 8 ? '#238a75' : '#d3954e'; g.fillRect(p.x - 5, p.y - 5, 10, 10); });
+  g.font = '600 15px sans-serif'; g.fillStyle = '#fff'; g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 4;
+  const t = 'จับขอบกระดาษ ' + mk.n + '/8 จุด'; g.strokeText(t, 12, 24); g.fillText(t, 12, 24);
 }
 async function onQr(data) {
   const info = parseQr(data);
