@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>สแกนส่งงาน · Smart Worksheet</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<style>
+:root{--ink:#253e38;--muted:#84908a;--green:#238a75;--green-dark:#176753;--line:#e8eeeb;--bg:#f6f8f7;--mint:#e8f4ef;--orange:#d3954e;--red:#c9493f}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:"Noto Sans Thai",system-ui,sans-serif;font-size:15px}
+.wrap{max-width:820px;margin:0 auto;padding:12px 12px 40px}
+header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+header b{font-size:18px}header small{color:var(--muted);display:block}
+.sp{flex:1}
+.seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;margin-bottom:10px}
+.seg button{flex:1;border:0;background:none;padding:10px;font:inherit;cursor:pointer}
+.seg button.on{background:var(--mint);color:var(--green-dark);font-weight:700}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 14px;font:inherit;cursor:pointer;color:var(--ink)}
+.btn.pri{background:var(--green);border-color:var(--green);color:#fff}
+.btn.big{width:100%;padding:14px;font-size:17px;font-weight:600}
+select,input{font:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;width:100%;background:#fff;color:var(--ink)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cam{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:3/4;max-height:62vh;margin:0 auto}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.cam .msg{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;border-radius:10px;padding:8px 10px;font-size:14px}
+.cam .flash{position:absolute;inset:0;pointer-events:none;transition:background .3s}
+.log{max-height:40vh;overflow:auto}
+.log div{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.ok{color:var(--green-dark)}.warn{color:#a8692a}.bad{color:var(--red)}
+.muted{color:var(--muted);font-size:13px}
+.chip{display:inline-block;border-radius:99px;padding:2px 10px;background:var(--mint);color:var(--green-dark);font-size:13px}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><div><b>สแกนส่งงาน</b><small id="room">Smart Worksheet</small></div><span class="sp"></span><span class="chip" id="yearChip"></span></header>
+  <div id="setup" class="card hidden">
+    <b>ยังไม่ได้เชื่อมกับระบบ</b>
+    <p class="muted">เปิดหน้านี้จากปุ่มกล้องในเว็บครู หรือวางลิงก์เว็บครู (ที่ลงท้ายด้วย /exec)</p>
+    <input id="apiInput" placeholder="https://script.google.com/macros/s/.../exec">
+    <div class="row" style="margin-top:8px"><button class="btn pri" id="apiSave">เชื่อมต่อ</button></div>
+  </div>
+  <div id="main" class="hidden">
+    <div class="seg"><button data-mode="sheet">ใบงานทั้งแผ่น (QR + ช่องฝน)</button><button data-mode="card">บัตรนักเรียน</button></div>
+    <div class="card hidden" id="cardBox">
+      <div class="muted">งานที่กำลังสแกน · สแกน QR ใบงานเพื่อเลือกอัตโนมัติ หรือเลือกจากรายการ</div>
+      <select id="wsSel" style="margin-top:6px"></select>
+      <div class="muted" id="wsInfo" style="margin-top:6px"></div>
+    </div>
+    <div class="cam"><video id="video" playsinline muted autoplay></video><div class="flash" id="flash"></div><div class="msg" id="msg">กดปุ่มด้านล่างเพื่อเปิดกล้อง</div></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn pri big" id="startBtn">ขออนุญาตและเปิดกล้อง</button>
+    </div>
+    <div class="row hidden" id="camBtns" style="margin-top:10px">
+      <button class="btn" id="shotBtn" style="flex:1">ถ่ายแผ่นนี้ทันที</button>
+      <button class="btn" id="stopBtn" style="flex:1">ปิดกล้อง</button>
+    </div>
+    <div class="card" style="margin-top:10px"><div class="row"><b>บันทึกรอบนี้</b><span class="sp"></span><span class="muted" id="count"></span></div><div class="log" id="log"></div></div>
+    <p class="muted">ภาพที่อ่านไม่ครบจะเก็บ "รอตรวจ" ให้ครูแก้ในหน้า รับงาน / ตรวจภาพ · อ่านครบและตรงชั้น → เช็คส่งพร้อมคะแนนเริ่มต้น (ไม่ทับคะแนนเดิม)</p>
+  </div>
+</div>
+<script>
+/* ---------- ตั้งค่า ---------- */
+const Q = new URLSearchParams(location.search);
+let API = Q.get('api') || (function () { try { return localStorage.getItem('sw_api') || ''; } catch (e) { return ''; } })();
+const $ = s => document.querySelector(s);
+const D = { data: null, mode: Q.get('mode') === 'card' ? 'card' : 'sheet', ws: Q.get('code') || '', ok: 0, wait: 0 };
+function n(v) { const x = Number(v); return isFinite(x) ? x : 0; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+async function api(action, payload) {
+  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, payload }) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error);
+  return j.data;
+}
+
+/* ---------- กระดาษ (ต้องตรงกับ PaperJs ในระบบ) ---------- */
+const PAPER = { qx: 8, qy: 7, qs: 24, rowY0: 12.2, rowGap: 5.6, bx0: 47.5, colGap: 5.4, br: 2.05 };
+function bubbleCenter(r, c) { return { x: PAPER.bx0 + c * PAPER.colGap, y: PAPER.rowY0 + r * PAPER.rowGap }; }
+function drawScaled(src, w, h, maxSide) {
+  const s = Math.min(1, (maxSide || 4000) / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height); return c;
+}
+function canvasJpeg(c, maxSide, q) { const cc = Math.max(c.width, c.height) > maxSide ? drawScaled(c, c.width, c.height, maxSide) : c; return cc.toDataURL('image/jpeg', q).split(',')[1]; }
+function grayData(c) { return c.getContext('2d').getImageData(0, 0, c.width, c.height); }
+function findQr(canvas) {
+  for (const side of [1600, 1000, 2400]) {
+    const s = Math.min(1, side / Math.max(canvas.width, canvas.height));
+    const c = s < 1 ? drawScaled(canvas, canvas.width, canvas.height, side) : canvas;
+    const d = grayData(c);
+    const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+    if (r && r.data) {
+      const k = canvas.width / c.width, sc = p => ({ x: p.x * k, y: p.y * k }), L = r.location;
+      return { data: r.data, tl: sc(L.topLeftCorner), tr: sc(L.topRightCorner), bl: sc(L.bottomLeftCorner), br: sc(L.bottomRightCorner) };
+    }
+  }
+  return null;
+}
+function solve(A, b) {
+  const nn = b.length, M = A.map((r, i) => r.concat([b[i]]));
+  for (let c = 0; c < nn; c++) {
+    let p = c; for (let r = c + 1; r < nn; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < nn; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= nn; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[nn] / r[i]);
+}
+function homography(q) {
+  const src = [[0, 0], [1, 0], [0, 1], [1, 1]], dst = [[q.tl.x, q.tl.y], [q.tr.x, q.tr.y], [q.bl.x, q.bl.y], [q.br.x, q.br.y]], A = [], B = [];
+  for (let i = 0; i < 4; i++) { const [x, y] = src[i], [u, v] = dst[i]; A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.push(u); A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); B.push(v); }
+  const h = solve(A, B);
+  return (x, y) => { const w = h[6] * x + h[7] * y + 1; return { x: (h[0] * x + h[1] * y + h[2]) / w, y: (h[3] * x + h[4] * y + h[5]) / w }; };
+}
+function readOmr(canvas, q) {
+  const H = homography(q), d = grayData(canvas), W = canvas.width, Hh = canvas.height, px = d.data;
+  const side = Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y), rad = Math.max(2, (PAPER.br * 0.55) / PAPER.qs * side);
+  const lum = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= Hh) return 255; const i = (y * W + x) * 4; return 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; };
+  const sample = (cx, cy) => { let s = 0, k = 0, st = Math.max(1, rad / 4); for (let dy = -rad; dy <= rad; dy += st) for (let dx = -rad; dx <= rad; dx += st) { if (dx * dx + dy * dy > rad * rad) continue; s += lum(cx + dx, cy + dy); k++; } return 255 - s / k; };
+  let digits = ''; const issues = [];
+  for (let r = 0; r < 4; r++) {
+    const dark = [];
+    for (let c = 0; c < 10; c++) { const b = bubbleCenter(r, c); const p = H((b.x - PAPER.qx) / PAPER.qs, (b.y - PAPER.qy) / PAPER.qs); dark.push(sample(p.x, p.y)); }
+    const s = dark.slice().sort((a, b) => b - a), best = s[0], second = s[1], med = s[5];
+    if (best - med < 38) { issues.push('หลักที่ ' + (r + 1) + ': ไม่พบรอยฝนที่แยกจากช่องว่าง'); digits += '?'; }
+    else if (second - med > (best - med) * 0.7) { issues.push('หลักที่ ' + (r + 1) + ': ฝนมากกว่า 1 ช่อง'); digits += '?'; }
+    else digits += dark.indexOf(best);
+  }
+  return { digits: issues.length ? '' : digits, issues };
+}
+function findStudent(d) { if (!d) return null; return D.data.students.find(s => s.id === d || String(s.id).padStart(4, '0') === d || n(s.id) === n(d)) || null; }
+function wsByCode(c) { return D.data.worksheets.find(w => w.code === c); }
+function defaultScore(w) { const d = n(D.data.defaultScore) || 10; return Math.min(d, n(w.maxScore) || d); }
+
+/* ---------- ใบงานทั้งแผ่น ---------- */
+async function ingest(canvas, q) {
+  q = q || findQr(canvas);
+  const r = { code: '', page: 1, studentId: '', issue: '', confirm: false };
+  if (!q) r.issue = 'อ่าน QR และรหัสใต้ QR ไม่สำเร็จ ภาพยังเก็บรอครูตรวจ';
+  else {
+    const p = q.data.split('|');
+    if (p[0] === 'SWS') { const s = findStudent(p[1]); r.studentId = s ? s.id : ''; r.issue = 'ไม่พบ QR ใบงาน · ตรวจรหัสนักเรียนและเลือกใบงานก่อนยืนยัน'; }
+    else if (p[0] !== 'SW1') r.issue = 'QR ไม่ใช่ใบงานของระบบ';
+    else {
+      r.code = p[2]; r.page = n(p[3]) || 1;
+      const w = wsByCode(r.code);
+      if (!w) { r.issue = 'ไม่พบใบงาน ' + r.code + ' ในปีการศึกษา ' + D.data.year; r.code = ''; }
+      else {
+        const o = readOmr(canvas, q);
+        if (o.issues.length) r.issue = o.issues.join(' · ');
+        else {
+          const s = findStudent(o.digits);
+          if (!s) { r.issue = 'ไม่พบรหัสนักเรียนในปีการศึกษานี้'; r.studentId = o.digits; }
+          else { r.studentId = s.id; if (s.class !== w.class) r.issue = 'รหัส ' + s.id + ' อยู่ชั้น ' + s.class + ' แต่ใบงานเป็น ' + w.class; else r.confirm = true; }
+        }
+      }
+    }
+  }
+  const res = await api('uploadImage', Object.assign(r, { year: D.data.year, data: canvasJpeg(canvas, 2000, 0.82), thumb: canvasJpeg(canvas, 220, 0.55) }));
+  const img = res.image, s = findStudent(img.studentId), w = wsByCode(img.code);
+  const ok = img.state === 'confirmed';
+  ok ? D.ok++ : D.wait++;
+  log((ok ? '✓ เช็คส่งแล้ว ' : '⚠ เก็บรอตรวจ ') + (w ? w.code + ' ' : '') + (s ? s.number + '. ' + s.name : '') + (ok ? '' : ' · ' + (img.issue || r.issue)), ok ? 'ok' : 'warn');
+  beep(ok); flash(ok);
+  return ok;
+}
+
+/* ---------- บัตรนักเรียน ---------- */
+async function cardScan(sid) {
+  const w = wsByCode(D.ws);
+  if (!w) { msg('เลือกงานก่อน หรือสแกน QR ใบงาน'); return; }
+  const s = findStudent(sid);
+  if (!s) { log('⚠ ไม่พบรหัส ' + sid, 'bad'); beep(false); flash(false); return; }
+  if (s.class !== w.class) { log('⚠ ' + s.name + ' อยู่ ' + s.class + ' แต่ใบงานเป็น ' + w.class, 'bad'); beep(false); flash(false); return; }
+  const sent = D.data.submissions.some(x => x.code === w.code && x.studentId === s.id && (x.status === 'graded' || x.status === 'submitted'));
+  if (!sent) {
+    await api('setSubmissions', { year: D.data.year, changes: [{ code: w.code, studentId: s.id, status: 'graded', score: defaultScore(w), auto: true }], label: 'เช็คส่งด้วยบัตร' });
+    D.data.submissions.push({ code: w.code, studentId: s.id, status: 'graded' });
+    D.ok++;
+  }
+  log('✓ ' + s.number + '. ' + s.name + (sent ? ' ส่งแล้ว (เดิม)' : ' · ' + defaultScore(w) + ' คะแนน'), 'ok');
+  beep(true); flash(true); wsInfo();
+}
+
+/* ---------- กล้อง ---------- */
+let stream = null, alive = false, busy = false, lastKey = '', lastAt = 0;
+const video = $('#video');
+function msg(t) { $('#msg').textContent = t; }
+function log(t, cls) { const d = document.createElement('div'); d.className = cls || ''; d.textContent = new Date().toLocaleTimeString('th-TH') + ' · ' + t; $('#log').prepend(d); $('#count').textContent = 'เช็คส่ง ' + D.ok + (D.mode === 'sheet' ? ' · รอตรวจ ' + D.wait : ''); }
+function flash(ok) { const f = $('#flash'); f.style.background = ok ? 'rgba(35,138,117,.45)' : 'rgba(211,149,78,.45)'; setTimeout(() => f.style.background = 'transparent', 350); }
+function beep(ok) { try { const a = new (window.AudioContext || window.webkitAudioContext)(); const o = a.createOscillator(); o.frequency.value = ok ? 880 : 300; o.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 120); } catch (e) {} }
+function grab() { const c = document.createElement('canvas'); c.width = video.videoWidth; c.height = video.videoHeight; c.getContext('2d').drawImage(video, 0, 0); return c; }
+
+async function startCam() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg('เบราว์เซอร์นี้ไม่รองรับกล้อง · ต้องเปิดผ่าน https'); return; }
+  msg('กำลังขออนุญาตใช้กล้อง…');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+  } catch (e) {
+    msg(e.name === 'NotAllowedError' ? 'ไม่ได้รับอนุญาตใช้กล้อง · กดไอคอน "aA" หรือแม่กุญแจที่ช่องที่อยู่ เลือกอนุญาตกล้อง แล้วกดปุ่มอีกครั้ง' : 'เปิดกล้องไม่ได้: ' + e.message);
+    return;
+  }
+  video.srcObject = stream; await video.play();
+  alive = true;
+  $('#startBtn').parentElement.classList.add('hidden'); $('#camBtns').classList.remove('hidden');
+  msg(D.mode === 'sheet' ? 'วางใบงานทั้งแผ่นให้เห็น QR และช่องฝนชัดเจน' : (wsByCode(D.ws) ? 'ยื่นบัตร QR ทีละคน' : 'สแกน QR ใบงานก่อน หรือเลือกงานด้านบน'));
+  loop();
+}
+function stopCam() {
+  alive = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
+  $('#camBtns').classList.add('hidden'); $('#startBtn').parentElement.classList.remove('hidden');
+  msg('ปิดกล้องแล้ว');
+}
+async function loop() {
+  if (!alive) return;
+  if (!busy && video.videoWidth) {
+    const c = drawScaled(video, video.videoWidth, video.videoHeight, 900);
+    const d = grayData(c);
+    const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'dontInvert' });
+    if (r && r.data) {
+      const now = Date.now();
+      if (r.data !== lastKey || now - lastAt > (D.mode === 'sheet' ? 6000 : 5000)) {
+        lastKey = r.data; lastAt = now; busy = true;
+        try { await onQr(r.data); } catch (e) { log('ผิดพลาด: ' + e.message, 'bad'); }
+        busy = false;
+      }
+    }
+  }
+  setTimeout(loop, 250);
+}
+async function onQr(data) {
+  const p = data.split('|');
+  if (D.mode === 'card') {
+    if (p[0] === 'SW1') { if (wsByCode(p[2])) { D.ws = p[2]; $('#wsSel').value = D.ws; wsInfo(); msg('เลือกงาน ' + p[2] + ' แล้ว · ยื่นบัตร QR ทีละคน'); beep(true); } else msg('ไม่พบใบงาน ' + p[2]); return; }
+    if (p[0] !== 'SWS') { msg('ไม่ใช่บัตรนักเรียน'); return; }
+    await cardScan(p[1]); msg('พร้อมสแกนคนต่อไป');
+    return;
+  }
+  if (p[0] !== 'SW1') { msg('QR นี้ไม่ใช่ใบงาน'); return; }
+  msg('พบใบงาน กำลังอ่านช่องฝน…');
+  await ingest(grab());
+  msg('พร้อมสแกนแผ่นต่อไป');
+}
+
+/* ---------- UI ---------- */
+function setMode(m) {
+  D.mode = m;
+  document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#cardBox').classList.toggle('hidden', m !== 'card');
+  $('#shotBtn').classList.toggle('hidden', m !== 'sheet');
+  lastKey = '';
+  if (alive) msg(m === 'sheet' ? 'วางใบงานทั้งแผ่นให้เห็น QR และช่องฝนชัดเจน' : (wsByCode(D.ws) ? 'ยื่นบัตร QR ทีละคน' : 'สแกน QR ใบงานก่อน หรือเลือกงานด้านบน'));
+}
+function wsInfo() {
+  const w = wsByCode(D.ws);
+  if (!w) { $('#wsInfo').textContent = ''; return; }
+  const st = D.data.students.filter(s => s.class === w.class);
+  const sent = st.filter(s => D.data.submissions.some(x => x.code === w.code && x.studentId === s.id && (x.status === 'graded' || x.status === 'submitted')));
+  const miss = st.filter(s => sent.indexOf(s) < 0).sort((a, b) => n(a.number) - n(b.number));
+  $('#wsInfo').textContent = 'ส่งแล้ว ' + sent.length + '/' + st.length + ' คน' + (miss.length ? ' · ยังไม่ส่ง เลขที่ ' + miss.map(s => s.number || s.id).join(', ') : ' · ส่งครบแล้ว');
+}
+async function boot() {
+  if (!API) { $('#setup').classList.remove('hidden'); return; }
+  try { localStorage.setItem('sw_api', API); } catch (e) {}
+  msg('กำลังโหลดรายชื่อ…');
+  $('#main').classList.remove('hidden');
+  try { D.data = await api('init', { year: Q.get('year') || '' }); }
+  catch (e) { msg('เชื่อมต่อระบบไม่ได้: ' + e.message); $('#setup').classList.remove('hidden'); return; }
+  $('#room').textContent = D.data.roomName + ' · Smart Worksheet';
+  $('#yearChip').textContent = 'ปี ' + D.data.year;
+  $('#wsSel').innerHTML = '<option value="">เลือกงาน</option>' + D.data.worksheets.slice().sort((a, b) => a.createdAt < b.createdAt ? 1 : -1).map(w => '<option value="' + esc(w.code) + '">' + esc(w.code + ' · ' + w.title + ' · ' + w.class + ' · ' + w.subject) + '</option>').join('');
+  $('#wsSel').value = D.ws; wsInfo();
+  setMode(D.mode);
+  msg('กดปุ่มด้านล่างเพื่อขออนุญาตและเปิดกล้อง');
+}
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('#wsSel').onchange = e => { D.ws = e.target.value; lastKey = ''; wsInfo(); if (alive) msg(D.ws ? 'ยื่นบัตร QR ทีละคน' : 'สแกน QR ใบงานก่อน'); };
+$('#startBtn').onclick = startCam;
+$('#stopBtn').onclick = stopCam;
+$('#shotBtn').onclick = async () => { if (busy || !video.videoWidth) return; busy = true; msg('กำลังอ่านภาพ…'); try { await ingest(grab()); } catch (e) { log('ผิดพลาด: ' + e.message, 'bad'); } busy = false; msg('พร้อมสแกนแผ่นต่อไป'); };
+$('#apiSave').onclick = () => { API = $('#apiInput').value.trim(); $('#setup').classList.add('hidden'); boot(); };
+boot();
+</script>
+</body>
+</html>
