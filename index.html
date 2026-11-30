@@ -69,7 +69,7 @@ select,input{font:inherit;border:1px solid var(--line);border-radius:10px;paddin
 const Q = new URLSearchParams(location.search);
 let API = Q.get('api') || (function () { try { return localStorage.getItem('sw_api') || ''; } catch (e) { return ''; } })();
 const $ = s => document.querySelector(s);
-const D = { data: null, mode: Q.get('mode') === 'card' ? 'card' : 'sheet', ws: Q.get('code') || '', ok: 0, wait: 0 };
+const D = { data: null, mode: ['card', 'student'].indexOf(Q.get('mode')) >= 0 ? Q.get('mode') : 'sheet', ws: Q.get('code') || '', ok: 0, wait: 0 };
 function n(v) { const x = Number(v); return isFinite(x) ? x : 0; }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -98,7 +98,7 @@ function findQr(canvas) {
     const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
     if (r && r.data) {
       const k = canvas.width / c.width, sc = p => ({ x: p.x * k, y: p.y * k }), L = r.location;
-      return { data: r.data, tl: sc(L.topLeftCorner), tr: sc(L.topRightCorner), bl: sc(L.bottomLeftCorner), br: sc(L.bottomRightCorner) };
+      return { data: r.data, version: r.version, tl: sc(L.topLeftCorner), tr: sc(L.topRightCorner), bl: sc(L.bottomLeftCorner), br: sc(L.bottomRightCorner) };
     }
   }
   return null;
@@ -134,8 +134,83 @@ function readOmr(canvas, q) {
   }
   return { digits: issues.length ? '' : digits, issues };
 }
+
+/* ============================== QR / ช่องฝนรูปแบบเว็บเดิม ============================== */
+// ใบงานเก่า: SW3|A|<uuid>|<ขนาด QR mm>|<dx mm>|<dy mm>|<กว้างกรอบฝน mm>[|P|หน้า]  · บัตรเก่า: SW1|S|<รหัส>
+const LEGACY_OMR = { markers: [[3, 3], [65, 3], [65, 31], [3, 31]], xs: Array.from({ length: 10 }, (_, t) => 20 + t * 4.5), ys: [10, 16, 22, 28], r: 1.45, mk: 2.4 };
+function parseQr(text) {
+  const raw = String(text || ''), seg = raw.split('|P|'), page = n(seg[1]) || 0, p = seg[0].split('|');
+  if (p[0] === 'SWS') return { kind: 'card', id: p[1] };
+  if (p[0] === 'SW1' && p[1] === 'S') return { kind: 'card', id: p[2] };
+  if ((p[0] === 'SW1' || p[0] === 'SW2') && p[1] === 'A') return { kind: 'legacy', ref: p[2], page: page || 1 };
+  if (p[0] === 'SW3' && p[1] === 'A') return { kind: 'legacy3', ref: p[2], size: n(p[3]), dx: n(p[4]), dy: n(p[5]), w: n(p[6]) || 68, page: page || 1 };
+  if (p[0] === 'SW1' && p.length >= 3) return { kind: 'sheet', year: p[1], code: p[2], page: n(p[3]) || 1 };
+  return { kind: 'unknown' };
+}
+function homographyPts(src, dst) {
+  const A = [], B = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); B.push(v);
+  }
+  const h = solve(A, B);
+  return (x, y) => { const w = h[6] * x + h[7] * y + 1; return { x: (h[0] * x + h[1] * y + h[2]) / w, y: (h[3] * x + h[4] * y + h[5]) / w }; };
+}
+/** หาสี่เหลี่ยมทึบ (จุดอ้างอิงมุมกรอบฝน) ใกล้ตำแหน่งที่คาด */
+function bestSquare(px, W, H, c, radius, side) {
+  side = Math.max(3, Math.round(side));
+  const x0 = Math.max(0, Math.round(c.x - radius)), y0 = Math.max(0, Math.round(c.y - radius));
+  const x1 = Math.min(W - 1, Math.round(c.x + radius)), y1 = Math.min(H - 1, Math.round(c.y + radius));
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (w <= side || h <= side) return null;
+  const I = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      const i = ((y + y0) * W + (x + x0)) * 4;
+      row += (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) < 110 ? 1 : 0;
+      I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row;
+    }
+  }
+  let best = 0, bx = 0, by = 0;
+  for (let y = 0; y + side <= h; y++) for (let x = 0; x + side <= w; x++) {
+    const s = I[(y + side) * (w + 1) + x + side] - I[y * (w + 1) + x + side] - I[(y + side) * (w + 1) + x] + I[y * (w + 1) + x];
+    if (s > best) { best = s; bx = x; by = y; }
+  }
+  if (best < side * side * 0.8) return null;
+  return { x: x0 + bx + side / 2, y: y0 + by + side / 2 };
+}
+function readOmrLegacy(canvas, q, info) {
+  const N = 17 + 4 * (q.version || 4), S = info.size * N / (N + 8), m = (info.size - S) / 2;
+  const Hq = homography(q), u = info.w / 68;
+  const ppm = Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y) / S;
+  const d = grayData(canvas), W = canvas.width, Hh = canvas.height, px = d.data;
+  const toImg = (X, Y) => Hq((X - m) / S, (Y - m) / S);
+  const pts = [];
+  for (const [mx, my] of LEGACY_OMR.markers) {
+    const pred = toImg(info.dx + mx * u, info.dy + my * u);
+    pts.push(bestSquare(px, W, Hh, pred, 9 * ppm, LEGACY_OMR.mk * u * ppm) || pred);
+  }
+  const H = homographyPts(LEGACY_OMR.markers, pts.map(p => [p.x, p.y]));
+  const rad = Math.max(2, LEGACY_OMR.r * 0.55 * u * ppm);
+  const lum = (x, y) => { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= W || y >= Hh) return 255; const i = (y * W + x) * 4; return 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; };
+  const sample = (cx, cy) => { let s = 0, k = 0, st = Math.max(1, rad / 4); for (let dy = -rad; dy <= rad; dy += st) for (let dx = -rad; dx <= rad; dx += st) { if (dx * dx + dy * dy > rad * rad) continue; s += lum(cx + dx, cy + dy); k++; } return 255 - s / k; };
+  let digits = ''; const issues = [];
+  for (let r = 0; r < 4; r++) {
+    const dark = LEGACY_OMR.xs.map(x => { const p = H(x, LEGACY_OMR.ys[r]); return sample(p.x, p.y); });
+    const s = dark.slice().sort((a, b) => b - a), best = s[0], second = s[1], med = s[5];
+    if (best - med < 38) { issues.push('หลักที่ ' + (r + 1) + ': ไม่พบรอยฝนที่แยกจากช่องว่าง'); digits += '?'; }
+    else if (second - med > (best - med) * 0.7) { issues.push('หลักที่ ' + (r + 1) + ': ฝนมากกว่า 1 ช่อง'); digits += '?'; }
+    else digits += dark.indexOf(best);
+  }
+  return { digits: issues.length ? '' : digits, issues };
+}
+
 function findStudent(d) { if (!d) return null; return D.data.students.find(s => s.id === d || String(s.id).padStart(4, '0') === d || n(s.id) === n(d)) || null; }
 function wsByCode(c) { return D.data.worksheets.find(w => w.code === c); }
+function wsByRef(code, ref) { return (code && wsByCode(code)) || (ref ? D.data.worksheets.find(w => w.code === ref || (w.legacyId && String(w.legacyId).split(',').indexOf(ref) >= 0)) : null) || null; }
+function qrWorksheet(data) { const i = parseQr(data); return i.kind === 'sheet' ? wsByRef(i.code, '') : (i.kind === 'legacy' || i.kind === 'legacy3') ? wsByRef('', i.ref) : null; }
 function defaultScore(w) { const d = n(D.data.defaultScore) || 10; return Math.min(d, n(w.maxScore) || d); }
 
 /* ---------- ใบงานทั้งแผ่น ---------- */
@@ -144,15 +219,16 @@ async function ingest(canvas, q) {
   const r = { code: '', page: 1, studentId: '', issue: '', confirm: false };
   if (!q) r.issue = 'อ่าน QR และรหัสใต้ QR ไม่สำเร็จ ภาพยังเก็บรอครูตรวจ';
   else {
-    const p = q.data.split('|');
-    if (p[0] === 'SWS') { const s = findStudent(p[1]); r.studentId = s ? s.id : ''; r.issue = 'ไม่พบ QR ใบงาน · ตรวจรหัสนักเรียนและเลือกใบงานก่อนยืนยัน'; }
-    else if (p[0] !== 'SW1') r.issue = 'QR ไม่ใช่ใบงานของระบบ';
+    const info = parseQr(q.data);
+    if (info.kind === 'card') { const s = findStudent(info.id); r.studentId = s ? s.id : ''; r.issue = 'ไม่พบ QR ใบงาน · ตรวจรหัสนักเรียนและเลือกใบงานก่อนยืนยัน'; }
+    else if (info.kind === 'unknown') r.issue = 'QR ไม่ใช่ใบงานของระบบ';
     else {
-      r.code = p[2]; r.page = n(p[3]) || 1;
-      const w = wsByCode(r.code);
-      if (!w) { r.issue = 'ไม่พบใบงาน ' + r.code + ' ในปีการศึกษา ' + D.data.year; r.code = ''; }
+      r.page = info.page || 1;
+      const w = info.kind === 'sheet' ? wsByRef(info.code, '') : wsByRef('', info.ref);
+      if (!w) r.issue = 'ไม่พบใบงานนี้ในปีการศึกษา ' + D.data.year;
       else {
-        const o = readOmr(canvas, q);
+        r.code = w.code;
+        const o = info.kind === 'sheet' ? readOmr(canvas, q) : info.kind === 'legacy3' ? readOmrLegacy(canvas, q, info) : { digits: '', issues: ['ใบงานรูปแบบเดิมไม่มีช่องฝนรหัส · ระบุนักเรียนก่อนยืนยัน'] };
         if (o.issues.length) r.issue = o.issues.join(' · ');
         else {
           const s = findStudent(o.digits);
@@ -209,7 +285,7 @@ async function startCam() {
   video.srcObject = stream; await video.play();
   alive = true;
   $('#startBtn').parentElement.classList.add('hidden'); $('#camBtns').classList.remove('hidden');
-  msg(D.mode === 'sheet' ? 'วางใบงานทั้งแผ่นให้เห็น QR และช่องฝนชัดเจน' : (wsByCode(D.ws) ? 'ยื่นบัตร QR ทีละคน' : 'สแกน QR ใบงานก่อน หรือเลือกงานด้านบน'));
+  msg(D.mode === 'student' ? 'หันกล้องไปที่ QR บนบัตรนักเรียน' : D.mode === 'sheet' ? 'วางใบงานทั้งแผ่นให้เห็น QR และช่องฝนชัดเจน' : (wsByCode(D.ws) ? 'ยื่นบัตร QR ทีละคน' : 'สแกน QR ใบงานก่อน หรือเลือกงานด้านบน'));
   loop();
 }
 function stopCam() {
@@ -235,14 +311,23 @@ async function loop() {
   setTimeout(loop, 250);
 }
 async function onQr(data) {
-  const p = data.split('|');
-  if (D.mode === 'card') {
-    if (p[0] === 'SW1') { if (wsByCode(p[2])) { D.ws = p[2]; $('#wsSel').value = D.ws; wsInfo(); msg('เลือกงาน ' + p[2] + ' แล้ว · ยื่นบัตร QR ทีละคน'); beep(true); } else msg('ไม่พบใบงาน ' + p[2]); return; }
-    if (p[0] !== 'SWS') { msg('ไม่ใช่บัตรนักเรียน'); return; }
-    await cardScan(p[1]); msg('พร้อมสแกนคนต่อไป');
+  const info = parseQr(data);
+  if (D.mode === 'student') {
+    if (info.kind !== 'card') { msg('ไม่ใช่บัตรนักเรียน · หันกล้องไปที่ QR บนบัตร'); return; }
+    msg('พบบัตร ' + info.id + ' กำลังเปิดงานของฉัน…'); beep(true); flash(true); stopCam();
+    const back = Q.get('back');
+    location.href = back + (back.indexOf('?') >= 0 ? '&' : '?') + 'id=' + encodeURIComponent(info.id) + (Q.get('year') ? '&year=' + encodeURIComponent(Q.get('year')) : '');
     return;
   }
-  if (p[0] !== 'SW1') { msg('QR นี้ไม่ใช่ใบงาน'); return; }
+  if (D.mode === 'card') {
+    const w = qrWorksheet(data);
+    if (w) { D.ws = w.code; $('#wsSel').value = D.ws; wsInfo(); msg('เลือกงาน ' + w.code + ' แล้ว · ยื่นบัตร QR ทีละคน'); beep(true); return; }
+    if (info.kind !== 'card') { msg('ไม่ใช่บัตรนักเรียน'); return; }
+    await cardScan(info.id); msg('พร้อมสแกนคนต่อไป');
+    return;
+  }
+  if (info.kind === 'card') { msg('นี่คือบัตรนักเรียน · โหมดนี้สแกนใบงานทั้งแผ่น'); return; }
+  if (info.kind === 'unknown') { msg('QR นี้ไม่ใช่ใบงาน'); return; }
   msg('พบใบงาน กำลังอ่านช่องฝน…');
   await ingest(grab());
   msg('พร้อมสแกนแผ่นต่อไป');
@@ -265,7 +350,22 @@ function wsInfo() {
   const miss = st.filter(s => sent.indexOf(s) < 0).sort((a, b) => n(a.number) - n(b.number));
   $('#wsInfo').textContent = 'ส่งแล้ว ' + sent.length + '/' + st.length + ' คน' + (miss.length ? ' · ยังไม่ส่ง เลขที่ ' + miss.map(s => s.number || s.id).join(', ') : ' · ส่งครบแล้ว');
 }
+async function bootStudent() {
+  document.title = 'สแกนบัตรนักเรียน · ใบงานของฉัน';
+  $('#main').classList.remove('hidden');
+  document.querySelector('.seg').classList.add('hidden');
+  document.querySelector('header b').textContent = 'สแกนบัตรนักเรียน';
+  $('#room').textContent = 'ใบงานของฉัน · Smart Worksheet';
+  $('#yearChip').textContent = Q.get('year') ? 'ปี ' + Q.get('year') : '';
+  $('#shotBtn').classList.add('hidden');
+  document.querySelector('.card[style*="margin-top:10px"]').classList.add('hidden');
+  document.querySelector('.wrap > div#main > p.muted').textContent = 'หันกล้องไปที่ QR บนบัตรนักเรียน ระบบจะเปิดงานของฉันให้อัตโนมัติ';
+  msg('กดปุ่มด้านล่างแล้วกดอนุญาตใช้กล้อง');
+  $('#startBtn').textContent = 'เปิดกล้องสแกนบัตร';
+  if (Q.get('auto') === '1') startCam();
+}
 async function boot() {
+  if (D.mode === 'student' && Q.get('back')) return bootStudent();
   if (!API) { $('#setup').classList.remove('hidden'); return; }
   try { localStorage.setItem('sw_api', API); } catch (e) {}
   msg('กำลังโหลดรายชื่อ…');
